@@ -4,6 +4,7 @@ import { audit, initDb, one, q } from "@/lib/db";
 import { bool, fail, intOr, json, readJson, str } from "@/lib/respond";
 import { issueToken } from "@/lib/tokens";
 import { DEPARTMENTS } from "@/lib/stages";
+import { joinDefaultRooms } from "@/lib/rooms";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -89,6 +90,16 @@ export async function POST(req: Request) {
   );
   await audit("agent.create", id, { name, dept });
 
+  // 새 직원은 '전체' 방과 자기 부서 방에 자동으로 들어간다. (공지·부서 대화를 바로 볼 수 있게)
+  let joined: { all_room: string | null; dept_room_key: string | null } = { all_room: null, dept_room_key: null };
+  let joinError = "";
+  try {
+    joined = await joinDefaultRooms(id, dept);
+    await audit("agent.rooms", id, joined as unknown as Record<string, unknown>);
+  } catch (err) {
+    joinError = (err as Error).message || "room_join_failed";
+  }
+
   let issued = null;
   if (bool(body.issue_token, false)) {
     const days = body.expires_in_days === undefined ? 90 : intOr(body.expires_in_days, 90, 0, 3650);
@@ -100,6 +111,8 @@ export async function POST(req: Request) {
     {
       ok: true,
       agent,
+      rooms: joined,
+      rooms_error: joinError || undefined,
       token: issued
         ? {
             value: issued.token,

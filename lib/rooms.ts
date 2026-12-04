@@ -1,4 +1,5 @@
 import { exec, one, q } from "./db";
+import { deptRoomKey } from "./stages";
 
 export type RoomOut = {
   id: string;
@@ -225,6 +226,54 @@ export async function addMember(roomId: string, agentId: string): Promise<void> 
     roomId,
     agentId,
   ]);
+}
+
+/**
+ * 방 접근 권한.
+ * - 이미 멤버면 통과시킨다.
+ * - '전체'(kind='all') 방은 모든 직원의 공용방이라 멤버 기록이 없어도 읽고 쓸 수 있고,
+ *   들어올 때 자동으로 멤버로 남긴다. (새 직원이 초대 전에도 공지를 볼 수 있어야 한다)
+ * - 그 밖의 방(부서·업무·대화)은 멤버만.
+ */
+export async function ensureRoomAccess(room: RoomOut, agentId: string): Promise<boolean> {
+  if (await isRoomMember(room.id, agentId)) return true;
+  if (room.kind === "all") {
+    await addMember(room.id, agentId);
+    return true;
+  }
+  return false;
+}
+
+/** 부서방을 (없으면) 만들고 돌려준다. 이름은 이미 있으면 그대로 둔다. */
+export async function ensureDepartmentRoom(dept: string): Promise<RoomOut> {
+  const key = deptRoomKey(dept);
+  const row = await one<{ id: string }>(
+    `INSERT INTO hub_rooms (key, name, kind, dept) VALUES ($1, $2, 'department', $3)
+     ON CONFLICT (key) DO UPDATE SET dept = EXCLUDED.dept
+     RETURNING id::text AS id`,
+    [key, `${dept} 방`, dept],
+  );
+  await addMember(row!.id, "nuri").catch(() => undefined);
+  return (await roomByKey(key))!;
+}
+
+/**
+ * 새 직원이 기본으로 들어갈 방: '전체' 방 + 자기 부서 방.
+ * (직원 추가 API 가 이걸 부른다. 여기가 비면 새 직원이 공지·부서 대화를 못 본다)
+ */
+export async function joinDefaultRooms(
+  agentId: string,
+  dept: string,
+): Promise<{ all_room: string | null; dept_room_key: string | null }> {
+  const all = await roomByKey("all");
+  if (all) await addMember(all.id, agentId);
+  let deptKey: string | null = null;
+  if (dept) {
+    const room = await ensureDepartmentRoom(dept);
+    await addMember(room.id, agentId);
+    deptKey = room.key;
+  }
+  return { all_room: all ? all.key : null, dept_room_key: deptKey };
 }
 
 export async function recentMessagesForAgent(agentId: string, limit = 12): Promise<MessageOut[]> {

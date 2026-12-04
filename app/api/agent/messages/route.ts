@@ -4,8 +4,8 @@ import { fail, intOr, json, readJson, str } from "@/lib/respond";
 import {
   MESSAGE_COLUMNS,
   agentRoomKeys,
+  ensureRoomAccess,
   insertMessage,
-  isRoomMember,
   listMessages,
   recentDuplicate,
   roomByKey,
@@ -40,7 +40,7 @@ export async function GET(req: Request) {
 
   const room = await roomByKey(roomKey);
   if (!room) return fail("room_not_found", `방 '${roomKey}' 을 찾을 수 없습니다.`, 404);
-  if (!(await isRoomMember(room.id, agent.id))) {
+  if (!(await ensureRoomAccess(room, agent.id))) {
     return fail("not_a_member", "이 방의 멤버가 아닙니다. 관리자에게 방 초대를 요청하세요.", 403);
   }
 
@@ -107,7 +107,7 @@ export async function POST(req: Request) {
 
   const room = await roomByKey(roomKey);
   if (!room) return fail("room_not_found", `방 '${roomKey}' 을 찾을 수 없습니다.`, 404);
-  if (!(await isRoomMember(room.id, agent.id))) {
+  if (!(await ensureRoomAccess(room, agent.id))) {
     return fail("not_a_member", "이 방의 멤버가 아닙니다.", 403);
   }
 

@@ -4,7 +4,6 @@ import { fail, intOr, json, readJson, str } from "@/lib/respond";
 import {
   MESSAGE_COLUMNS,
   insertMessage,
-  isRoomMember,
   listMessages,
   roomByKey,
 } from "@/lib/rooms";
@@ -86,7 +85,6 @@ export async function POST(req: Request) {
   for (const target of [...mentions, handoverTo].filter(Boolean)) {
     const exists = await one("SELECT 1 FROM hub_agents WHERE id = $1", [target]);
     if (!exists) return fail("agent_not_found", `직원 '${target}' 가 없습니다.`);
-    await isRoomMember(room.id, target); // 멤버가 아니어도 관리자는 보낼 수 있다
   }
 
   const key = str(body.idempotency_key, 128);

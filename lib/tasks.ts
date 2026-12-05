@@ -257,6 +257,9 @@ export function planStageChange(
       return { ok: false, reason: "'대표 승인'은 독립 검수 PASS 뒤에만 가능합니다. 체키 검수를 먼저 받으세요." };
     }
     if (to === 7) {
+      if (!task.result && !task.deliverable_url) {
+        return { ok: false, reason: "결과물(작업 결과나 결과물 링크)이 없는 업무는 완료할 수 없습니다." };
+      }
       if (task.approval_status !== "approved") {
         return { ok: false, reason: "'최종 완료'는 대표 승인(approval_status=approved) 뒤에만 가능합니다." };
       }

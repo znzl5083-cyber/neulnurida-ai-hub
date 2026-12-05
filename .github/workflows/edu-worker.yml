@@ -1,34 +1,5 @@
 name: EDU worker (Gemini)
-
-on:
-  schedule:
-      - cron: "*/5 * * * *"
-        workflow_dispatch:
-
-        permissions:
-          contents: read
-
-          concurrency:
-            group: edu-worker
-              cancel-in-progress: false
-
-              jobs:
-                work:
-                    runs-on: ubuntu-latest
-                        timeout-minutes: 10
-                            steps:
-                                  - name: Checkout
-                                          uses: actions/checkout@v4
-                                                - name: Setup Node.js
-                                                        uses: actions/setup-node@v4
-                                                                with:
-                                                                          node-version: "20"
-                                                                                - name: Run agent worker
-                                                                                        env:
-                                                                                                  HUB_URL: https://neulnurida-ai-hub.vercel.app
-                                                                                                            HUB_AGENT_TOKEN: ${{ secrets.EDU_HUB_TOKEN }}
-                                                                                                                      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-                                                                                                                                GEMINI_MODEL: gemini-2.5-flash
-                                                                                                                                          AGENT_NAME: 에듀
-                                                                                                                                                    MAX_TASKS: "3"
-                                                                                                                                                            run: node scripts/agent-worker.mjs
+on: { schedule: [{ cron: "*/5 * * * *" }], workflow_dispatch: {} }
+permissions: { contents: read }
+concurrency: { group: edu-worker, cancel-in-progress: false }
+jobs: { work: { runs-on: ubuntu-latest, timeout-minutes: 10, steps: [{ name: Checkout, uses: actions/checkout@v4 }, { name: Setup Node.js, uses: actions/setup-node@v4, with: { node-version: "20" } }, { name: Run agent worker, env: { HUB_URL: "https://neulnurida-ai-hub.vercel.app", HUB_AGENT_TOKEN: "${{ secrets.EDU_HUB_TOKEN }}", GEMINI_API_KEY: "${{ secrets.GEMINI_API_KEY }}", GEMINI_MODEL: "gemini-2.5-flash", AGENT_NAME: "에듀", MAX_TASKS: "3" }, run: "node scripts/agent-worker.mjs" }] } }

@@ -49,6 +49,8 @@ export async function GET(req: Request) {
     ),
     q(
       `SELECT a.id, a.name, a.role, a.dept, a.is_paused, a.last_seen_at,
+              a.main_ai, a.secondary_ai, a.connection_mode, a.poll_interval_min,
+              a.last_exec_at, a.fail_count, a.ai_tokens_used, a.exec_cost_krw, a.connection_verified_at,
               (a.token_hash IS NOT NULL AND NOT a.token_revoked
                 AND (a.token_expires_at IS NULL OR a.token_expires_at > now())) AS token_active,
               (SELECT count(*)::int FROM hub_tasks t

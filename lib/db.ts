@@ -459,18 +459,20 @@ async function seedRows(client: PoolClient): Promise<void> {
     );
     const p = AGENT_PROFILES[a.id];
     if (p) {
-      // 비어 있는 칸만 채운다 — 대표가 화면에서 고친 값은 그대로 둔다.
+      // 2차 프로필은 처음 한 번은 확정값으로 넣고, 그 뒤에는 비어 있는 칸만 채운다.
+      // (대표가 화면에서 고친 값은 다시 초기화하지 않는다)
+      const seeded = await client.query("SELECT 1 FROM hub_settings WHERE key = 'agent_profiles_v2'");
+      const first = !seeded.rowCount;
       await client.query(
         `UPDATE hub_agents SET
-           main_ai = COALESCE(NULLIF(main_ai, ''), $2),
-           secondary_ai = COALESCE(NULLIF(secondary_ai, ''), $3),
-           role_desc = COALESCE(NULLIF(role_desc, ''), $4),
-           permissions = COALESCE(NULLIF(permissions, ''), $5),
-           kpi_goal = COALESCE(NULLIF(kpi_goal, ''), $6),
-           connection_mode = CASE WHEN connection_mode IS NULL OR connection_mode = ''
-                                  THEN $7 ELSE connection_mode END,
-           poll_interval_min = COALESCE(poll_interval_min, $8),
-           role_prompt = COALESCE(NULLIF(role_prompt, ''), $9)
+           main_ai = ${first ? "$2" : "COALESCE(NULLIF(main_ai, ''), $2)"},
+           secondary_ai = ${first ? "$3" : "COALESCE(NULLIF(secondary_ai, ''), $3)"},
+           role_desc = ${first ? "$4" : "COALESCE(NULLIF(role_desc, ''), $4)"},
+           permissions = ${first ? "$5" : "COALESCE(NULLIF(permissions, ''), $5)"},
+           kpi_goal = ${first ? "$6" : "COALESCE(NULLIF(kpi_goal, ''), $6)"},
+           connection_mode = ${first ? "$7" : "CASE WHEN connection_mode IS NULL OR connection_mode = '' THEN $7 ELSE connection_mode END"},
+           poll_interval_min = ${first ? "$8" : "COALESCE(poll_interval_min, $8)"},
+           role_prompt = ${first ? "$9" : "COALESCE(NULLIF(role_prompt, ''), $9)"}
          WHERE id = $1`,
         [
           a.id,
@@ -483,6 +485,9 @@ async function seedRows(client: PoolClient): Promise<void> {
           p.poll_interval_min,
           `${p.role_prompt}\n\n${SAFETY_RULES}`,
         ],
+      );
+      await client.query(
+        "INSERT INTO hub_settings (key, value) VALUES ('agent_profiles_v2', '1') ON CONFLICT (key) DO NOTHING",
       );
     }
   }

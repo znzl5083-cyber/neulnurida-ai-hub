@@ -13,7 +13,7 @@
  *   HUB_AGENT_TOKEN  (필수) 에듀 직원 토큰 (nhub_…)
  *   GEMINI_API_KEY   (필수) Google AI Studio 무료 API 키
  *   HUB_URL          기본 https://neulnurida-ai-hub.vercel.app
- *   GEMINI_MODEL     기본 gemini-2.5-flash
+ *   GEMINI_MODEL     기본 gemini-3.5-flash-lite
  *   GEMINI_API_BASE  기본 https://generativelanguage.googleapis.com/v1beta  (테스트용으로만 바꾼다)
  *   AGENT_NAME       기본 에듀
  *   MAX_TASKS        한 번에 처리할 최대 업무 수 (기본 3)
@@ -32,7 +32,7 @@
 const HUB_URL = (process.env.HUB_URL || "https://neulnurida-ai-hub.vercel.app").replace(/\/+$/, "");
 const HUB_AGENT_TOKEN = (process.env.HUB_AGENT_TOKEN || "").trim();
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || "").trim();
-const GEMINI_MODEL = (process.env.GEMINI_MODEL || "gemini-2.5-flash").trim();
+const GEMINI_MODEL = (process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
 const GEMINI_API_BASE = (process.env.GEMINI_API_BASE || "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
 const AGENT_NAME = (process.env.AGENT_NAME || "에듀").trim();
 const MAX_TASKS = Math.max(1, Math.min(10, Number(process.env.MAX_TASKS || 3) || 3));

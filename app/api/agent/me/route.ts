@@ -42,6 +42,12 @@ export async function GET(req: Request) {
 
   const stop = await emergencyStop();
   const rooms = await agentRoomKeys(agent.id);
+  const stats = await one<{ fail: string; tokens: string; cost: string; last_exec: string | null }>(
+    `SELECT fail_count::text AS fail, ai_tokens_used::text AS tokens, exec_cost_krw::text AS cost,
+            last_exec_at
+       FROM hub_agents WHERE id = $1`,
+    [agent.id],
+  );
 
   return json({
     ok: true,
@@ -53,6 +59,20 @@ export async function GET(req: Request) {
       emoji: agent.emoji,
       is_paused: agent.is_paused,
       token_expires_at: agent.token_expires_at,
+      main_ai: agent.main_ai,
+      secondary_ai: agent.secondary_ai,
+      role_desc: agent.role_desc,
+      permissions: agent.permissions,
+      kpi_goal: agent.kpi_goal,
+      connection_mode: agent.connection_mode,
+      poll_interval_min: agent.poll_interval_min,
+      role_prompt: agent.role_prompt,
+    },
+    usage: {
+      fail_count: Number(stats?.fail ?? 0),
+      ai_tokens_used: Number(stats?.tokens ?? 0),
+      exec_cost_krw: Number(stats?.cost ?? 0),
+      last_exec_at: stats?.last_exec ?? null,
     },
     tasks: {
       open: Number(counts?.open ?? 0),

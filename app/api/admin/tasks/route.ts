@@ -1,5 +1,6 @@
 import { authAdmin } from "@/lib/auth";
 import { audit, initDb, one, withTx } from "@/lib/db";
+import { dispatchWorker, dispatchEnabled } from "@/lib/dispatch";
 import { bool, fail, intOr, json, readJson, str } from "@/lib/respond";
 import { getTaskByCode, listTasks, nextTaskCode, ensureTaskRoom, shapeTask } from "@/lib/tasks";
 import { DEPARTMENTS, PRIORITIES, clampStage, stageProgress, statusOfStage } from "@/lib/stages";
@@ -77,9 +78,11 @@ export async function POST(req: Request) {
   if (deadlineRaw && !deadline) {
     return fail("invalid_deadline", "마감일은 YYYY-MM-DD 형식입니다.");
   }
-  const requiresApproval = bool(body.requires_approval, false);
+  const requiresApproval = bool(body.requires_owner_approval ?? body.requires_approval, false);
   const approvalStatus = requiresApproval && stage >= 6 ? "pending" : "none";
   const progress = stageProgress(stage);
+  const externalAction = str(body.external_action, 40);
+  const creatorAi = str(body.creator_ai, 60);
 
   const created = await withTx(async (client) => {
     const year = Number((deadlineRaw || new Date().toISOString()).slice(0, 4));
@@ -87,8 +90,9 @@ export async function POST(req: Request) {
     const res = await client.query(
       `INSERT INTO hub_tasks
          (code, title, dept, assignee_agent_id, reviewer_agent_id, stage, status, priority, deadline,
-          progress, purpose, description, refs, requires_approval, approval_status, is_example)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::date,$10,$11,$12,$13,$14,$15,$16)
+          progress, purpose, description, refs, requires_approval, requires_owner_approval,
+          approval_status, is_example, creator_ai, external_action)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::date,$10,$11,$12,$13,$14,$14,$15,$16,$17,$18)
        RETURNING id::text AS id`,
       [
         code,
@@ -107,25 +111,32 @@ export async function POST(req: Request) {
         requiresApproval,
         approvalStatus,
         bool(body.is_example, false),
+        creatorAi || assignee,
+        externalAction,
       ],
     );
     const id = res.rows[0].id as string;
     await client.query(
       `INSERT INTO hub_task_events (task_id, task_code, actor, kind, body)
        VALUES ($1::bigint, $2, 'admin', 'create', $3)`,
-      [id, code, `업무 접수: ${title}`],
+      [id, code, `업무 접수: ${title}${requiresApproval ? " (외부 발송·결제·계약·게시 — 대표 승인 필수)" : ""}`],
     );
     await ensureTaskRoom(client, code, title, [assignee, reviewer]);
     return code;
   });
 
-  await audit("task.create", created, { title, dept, assignee });
+  await audit("task.create", created, { title, dept, assignee, requires_owner_approval: requiresApproval });
+
+  // 이벤트 기반 트리거: 토큰이 있으면 그 직원의 워커를 바로 깨운다(없으면 조용히 건너뜀).
+  const dispatch = await dispatchWorker(assignee, created);
+
   const task = await getTaskByCode(created);
   return json(
     {
       ok: true,
       task: task ? shapeTask(task) : null,
       room_key: `task:${created}`,
+      dispatch: { enabled: dispatchEnabled(), ...dispatch },
       message: "업무를 만들었습니다. 직원에게는 GET /api/agent/tasks 로 보입니다.",
     },
     201,

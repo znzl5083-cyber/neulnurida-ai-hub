@@ -12,7 +12,7 @@ export async function GET() {
   const now = new Date().toISOString();
   const base = {
     service: "neulnurida-ai-hub",
-    version: process.env.HUB_VERSION || "1.0.0",
+    version: process.env.HUB_VERSION || "1.1.0",
     time: now,
   };
 
@@ -32,14 +32,16 @@ export async function GET() {
   try {
     await initDb();
     await one("SELECT 1 AS ok");
-    const counts = await one<{ agents: string; active_tokens: string; open_tasks: string; rooms: string }>(
+    const counts = await one<{ agents: string; active_tokens: string; open_tasks: string; rooms: string; review_waiting: string; approval_waiting: string }>(
       `SELECT
          (SELECT count(*)::text FROM hub_agents) AS agents,
          (SELECT count(*)::text FROM hub_agents
            WHERE token_hash IS NOT NULL AND NOT token_revoked AND NOT is_paused
              AND (token_expires_at IS NULL OR token_expires_at > now())) AS active_tokens,
          (SELECT count(*)::text FROM hub_tasks WHERE stage < 7 AND status <> '완료') AS open_tasks,
-         (SELECT count(*)::text FROM hub_rooms) AS rooms`,
+         (SELECT count(*)::text FROM hub_rooms) AS rooms,
+         (SELECT count(*)::text FROM hub_tasks WHERE stage = 4) AS review_waiting,
+         (SELECT count(*)::text FROM hub_tasks WHERE stage = 6) AS approval_waiting`,
     );
     const stop = (await getSetting("emergency_stop", "0")) === "1";
 
@@ -52,6 +54,9 @@ export async function GET() {
       agents_with_token: Number(counts?.active_tokens ?? 0),
       open_tasks: Number(counts?.open_tasks ?? 0),
       rooms: Number(counts?.rooms ?? 0),
+      review_waiting: Number(counts?.review_waiting ?? 0),
+      approval_waiting: Number(counts?.approval_waiting ?? 0),
+      event_dispatch: Boolean(process.env.GITHUB_DISPATCH_TOKEN),
     });
   } catch {
     return json(

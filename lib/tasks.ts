@@ -26,7 +26,20 @@ export type TaskOut = {
   approval_status: string;
   result: string;
   review_result: string;
+  review_verdict: string;
+  review_score: number | null;
   review_round: number;
+  creator_ai: string;
+  reviewer_ai: string;
+  ai_tokens_used: number;
+  exec_cost_krw: number;
+  exec_ms: number;
+  last_exec_at: string | null;
+  fail_count: number;
+  requires_owner_approval: boolean;
+  owner_approved: boolean;
+  owner_approved_at: string | null;
+  external_action: string;
   is_example: boolean;
   accepted_at: string | null;
   submitted_at: string | null;
@@ -56,7 +69,20 @@ export const TASK_COLUMNS = `
   t.approval_status,
   t.result,
   t.review_result,
+  t.review_verdict,
+  t.review_score,
   t.review_round,
+  t.creator_ai,
+  t.reviewer_ai,
+  t.ai_tokens_used,
+  t.exec_cost_krw,
+  t.exec_ms,
+  t.last_exec_at,
+  t.fail_count,
+  t.requires_owner_approval,
+  t.owner_approved,
+  t.owner_approved_at,
+  t.external_action,
   t.is_example,
   t.accepted_at,
   t.submitted_at,
@@ -203,8 +229,13 @@ export type StageChange = { ok: true; stage: number; progress: number; status: s
 
 /**
  * 단계 이동은 한 칸씩만, 그리고 근거(작업 결과)가 있을 때만.
+ * 흐름: 업무 배정(0~3) → 수락(accept) → 제작/결과 제출(3→4) → 독립 검수(4)
+ *       → 수정·재검수(4→5, REVISE/FAIL) → 재제출(5→4) → 대표 결재(6) → 최종 완료(7)
  * - '독립 검수'(4)로 가려면 이번 제출에 결과나 결과물 링크가 있어야 한다.
+ * - '대표 승인'(6)은 검수 PASS 뒤에만.
  * - '최종 완료'(7)는 대표 승인(approval_status = 'approved') 뒤에만.
+ *   외부 발송·결제·계약·게시 플래그(requires_owner_approval)가 있는 업무는
+ *   대표 승인(owner_approved = true) 없이는 완료로 넘어가지 못한다.
  */
 export function planStageChange(
   task: TaskOut,
@@ -222,8 +253,19 @@ export function planStageChange(
     if (to === 4 && !hasEvidence) {
       return { ok: false, reason: "'독립 검수'로 넘기려면 작업 결과(result)나 결과물 링크가 있어야 합니다." };
     }
-    if (to === 7 && task.approval_status !== "approved") {
-      return { ok: false, reason: "'최종 완료'는 대표 승인(approval_status=approved) 뒤에만 가능합니다." };
+    if (to === 6 && task.review_result !== "PASS") {
+      return { ok: false, reason: "'대표 승인'은 독립 검수 PASS 뒤에만 가능합니다. 체키 검수를 먼저 받으세요." };
+    }
+    if (to === 7) {
+      if (task.approval_status !== "approved") {
+        return { ok: false, reason: "'최종 완료'는 대표 승인(approval_status=approved) 뒤에만 가능합니다." };
+      }
+      if (task.requires_owner_approval && !task.owner_approved) {
+        return {
+          ok: false,
+          reason: "외부 발송·결제·계약·게시가 포함된 업무는 대표 승인(owner_approved) 뒤에만 완료할 수 있습니다.",
+        };
+      }
     }
   }
   return { ok: true, stage: to, progress: stageProgress(to), status: statusOfStage(to) };

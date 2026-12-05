@@ -11,6 +11,10 @@ export const dynamic = "force-dynamic";
 
 const AGENT_SELECT = `
   SELECT a.id, a.name, a.role, a.dept, a.emoji, a.note, a.is_paused,
+         a.main_ai, a.secondary_ai, a.role_desc, a.permissions, a.kpi_goal,
+         a.connection_mode, a.poll_interval_min, a.role_prompt,
+         a.last_exec_at, a.fail_count, a.ai_tokens_used, a.exec_cost_krw,
+         a.connection_verified_at,
          a.token_prefix, a.token_expires_at, a.token_revoked,
          a.max_runs_per_hour, a.max_messages_per_hour,
          a.last_seen_at, a.created_at, a.updated_at,

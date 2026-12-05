@@ -35,6 +35,14 @@ export type AgentContext = {
   max_runs_per_hour: number;
   max_messages_per_hour: number;
   token_expires_at: string | null;
+  main_ai: string;
+  secondary_ai: string;
+  role_desc: string;
+  permissions: string;
+  kpi_goal: string;
+  connection_mode: string;
+  poll_interval_min: number;
+  role_prompt: string;
 };
 
 type AgentRow = {
@@ -48,6 +56,14 @@ type AgentRow = {
   token_expires_at: string | null;
   max_runs_per_hour: number;
   max_messages_per_hour: number;
+  main_ai: string;
+  secondary_ai: string;
+  role_desc: string;
+  permissions: string;
+  kpi_goal: string;
+  connection_mode: string;
+  poll_interval_min: number;
+  role_prompt: string;
 };
 
 export type AgentAuth =
@@ -63,7 +79,9 @@ export async function findAgentByToken(token: string): Promise<TokenLookup> {
   if (!token) return { found: false };
   const row = await one<AgentRow>(
     `SELECT id, name, role, dept, emoji, is_paused, token_revoked, token_expires_at,
-            max_runs_per_hour, max_messages_per_hour
+            max_runs_per_hour, max_messages_per_hour,
+            main_ai, secondary_ai, role_desc, permissions, kpi_goal,
+            connection_mode, poll_interval_min, role_prompt
        FROM hub_agents WHERE token_hash = $1`,
     [hashToken(token)],
   );
@@ -82,6 +100,14 @@ export async function findAgentByToken(token: string): Promise<TokenLookup> {
       max_runs_per_hour: row.max_runs_per_hour,
       max_messages_per_hour: row.max_messages_per_hour,
       token_expires_at: row.token_expires_at,
+      main_ai: row.main_ai,
+      secondary_ai: row.secondary_ai,
+      role_desc: row.role_desc,
+      permissions: row.permissions,
+      kpi_goal: row.kpi_goal,
+      connection_mode: row.connection_mode,
+      poll_interval_min: row.poll_interval_min,
+      role_prompt: row.role_prompt,
     },
   };
 }

@@ -2,6 +2,7 @@ import { dbConfigured, emergencyStop, initDb } from "@/lib/db";
 import { findAgentByToken, type AgentContext } from "@/lib/auth";
 import { listTasks, type TaskOut } from "@/lib/tasks";
 import { recentMessagesForAgent, type MessageOut } from "@/lib/rooms";
+import { CONNECTION_MODE_LABEL } from "@/lib/stages";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -110,7 +111,8 @@ function statusBadge(agent: AgentContext, stop: boolean): string {
   return '<span class="badge ok">연결 가능</span>';
 }
 
-function usageSection(origin: string): string {
+function usageSection(origin: string, agent: AgentContext): string {
+  const isReviewer = agent.id === "checky";
   return `<div class="card">
   <h2>API 사용법</h2>
   <p>모든 요청에 <code>Authorization: Bearer &lt;이 링크의 토큰&gt;</code> 헤더를 붙입니다.
@@ -120,7 +122,7 @@ function usageSection(origin: string): string {
 # 1) 내 정보
 curl -s "$BASE/api/agent/me" -H "Authorization: Bearer $TOKEN"
 
-# 2) 내 업무
+# 2) 내 업무 (검수 담당은 '독립 검수' 단계 업무도 함께 보입니다)
 curl -s "$BASE/api/agent/tasks?status=open" -H "Authorization: Bearer $TOKEN"
 
 # 3) 업무 수락 (같은 요청을 다시 보내도 한 번만 처리됨)
@@ -128,18 +130,34 @@ curl -s -X POST "$BASE/api/agent/tasks/TASK-2026-0001/accept" \\
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \\
   -d '{"idempotency_key":"accept-2026-0001"}'
 
-# 4) 작업 결과 제출
+# 4) 작업 결과 제출 (+ 실행 사용량)
 curl -s -X POST "$BASE/api/agent/tasks/TASK-2026-0001/submit" \\
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \\
-  -d '{"result":"작업 결과 요약","deliverable_url":"https://...","idempotency_key":"submit-2026-0001"}'
+  -d '{"result":"작업 결과 요약","deliverable_url":"https://...","exec":{"ai_tokens_used":1200,"exec_ms":8000,"exec_cost_krw":0,"ai_model":"gemini-3.5-flash-lite"},"idempotency_key":"submit-2026-0001"}'
 
-# 5) 방 메시지 읽기 / 보내기
+# 5) 실행 기록·실패 (단계는 바꾸지 않음)
+curl -s -X POST "$BASE/api/agent/tasks/TASK-2026-0001/run" \\
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \\
+  -d '{"status":"fail","note":"Gemini 한도(429)","exec":{"ai_tokens_used":0,"exec_ms":1200}}'${isReviewer ? `
+
+# 6) 독립 검수 — 100점 채점 + PASS/REVISE/FAIL (검수 담당 전용)
+curl -s -X POST "$BASE/api/agent/tasks/TASK-2026-0001/review" \\
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \\
+  -d '{"verdict":"REVISE","score":78,"memo":"① 요구 충족 16/20 ② 사실 정확성 12/20 ③ 실행 가능성 18/20 ④ 안전 20/20 ⑤ 형식 12/20 — 출처 날짜 누락, 표 머리글 보완 필요","exec":{"ai_tokens_used":900,"exec_ms":6000},"idempotency_key":"review-2026-0001-1"}'` : ""}
+
+# 7) 외부 행동(발송·결제·계약·게시) 허용 확인 — 대표 승인 없으면 403
+curl -s -X POST "$BASE/api/agent/tasks/TASK-2026-0001/external" \\
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \\
+  -d '{"action":"send_mail","note":"학부모 안내문"}'
+
+# 8) 방 메시지 읽기 / 보내기
 curl -s "$BASE/api/agent/messages?room_key=all" -H "Authorization: Bearer $TOKEN"
 curl -s -X POST "$BASE/api/agent/messages" \\
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \\
   -d '{"room_key":"all","body":"보고 내용","idempotency_key":"msg-2026-0001"}'</pre>
   <p class="muted">업무 코드는 <code>TASK-YYYY-NNNN</code> 형식입니다. 단계는 한 번에 한 칸만 움직이며,
-     작업 결과가 없으면 '독립 검수'로 넘어가지 않습니다. 같은 <code>idempotency_key</code>는 재전송으로 보고 다시 처리하지 않습니다.</p>
+     작업 결과가 없으면 '독립 검수'로 넘어가지 않습니다. 검수는 PASS/REVISE/FAIL 과 0~100점 점수로 남기고,
+     REVISE·FAIL 은 '수정 및 재검수'로 돌아갑니다. 같은 <code>idempotency_key</code>는 재전송으로 보고 다시 처리하지 않습니다.</p>
 </div>`;
 }
 
@@ -239,8 +257,22 @@ export async function GET(req: Request, { params }: { params: { token: string } 
   <div class="card">
     <h1>${esc(agent.emoji)} ${esc(agent.name)}${statusBadge(agent, stop)}</h1>
     <p class="sub">${esc(agent.role)} · ${esc(agent.dept)} · 직원 ID <code>${esc(agent.id)}</code></p>
+    <table style="margin-top:10px">
+      <tr><th>메인 AI</th><td>${esc(agent.main_ai || "-")}</td></tr>
+      <tr><th>보조 AI</th><td>${esc(agent.secondary_ai || "-")}</td></tr>
+      <tr><th>연결 방식</th><td>${esc(CONNECTION_MODE_LABEL[agent.connection_mode] || agent.connection_mode || "-")}</td></tr>
+      <tr><th>업무 확인 주기</th><td>${esc(agent.poll_interval_min)}분</td></tr>
+      <tr><th>KPI</th><td>${esc(agent.kpi_goal || "-")}</td></tr>
+      <tr><th>권한 범위</th><td>${esc(agent.permissions || "-")}</td></tr>
+    </table>
     <p style="margin-top:12px">늘누리다 AI Company 의 업무 허브에 연결되었습니다.
        아래 배정된 업무를 확인하고, API 로 수락·제출해 주세요. 미완료 업무 <strong>${openCount}건</strong>.</p>
+  </div>
+  <div class="card">
+    <h2>내 역할 안내 (역할 프롬프트)</h2>
+    <p class="sub">${esc(agent.role_desc || "")}</p>
+    <details><summary style="cursor:pointer;color:#5b45c9;font-size:13px">전체 프롬프트 열어 보기</summary>
+      <pre style="white-space:pre-wrap">${esc(agent.role_prompt || "")}</pre></details>
   </div>
   ${alertBanner}
   <div class="card">
@@ -254,7 +286,7 @@ export async function GET(req: Request, { params }: { params: { token: string } 
     <h2>최근 채팅방 메시지</h2>
     ${messageRows}
   </div>
-  ${usageSection(origin)}
+  ${usageSection(origin, agent)}
   <div class="card">
     <div class="notice">
       <strong>개인·재무 정보 접근 불가</strong>

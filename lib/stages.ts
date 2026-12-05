@@ -70,6 +70,38 @@ export function deptRoomKey(dept: string): string {
 
 export const PRIORITIES = ["긴급", "높음", "보통", "낮음"] as const;
 
+/** 독립 검수 판정 (요구 5). 85점 이상 PASS / 60~84 REVISE / 60 미만 FAIL 을 기본으로 본다. */
+export const REVIEW_VERDICTS = ["PASS", "REVISE", "FAIL"] as const;
+export type ReviewVerdict = (typeof REVIEW_VERDICTS)[number];
+
+export function isReviewVerdict(v: string): v is ReviewVerdict {
+  return (REVIEW_VERDICTS as readonly string[]).includes(v);
+}
+
+/** 점수만 들어왔을 때 기본 판정 (체키가 판정을 안 보냈을 때만 쓴다) */
+export function verdictFromScore(score: number): ReviewVerdict {
+  if (!Number.isFinite(score)) return "REVISE";
+  if (score >= 85) return "PASS";
+  if (score >= 60) return "REVISE";
+  return "FAIL";
+}
+
+/** 직원 연결 방식 (요구 1) */
+export const CONNECTION_MODES = ["pickle_native", "api_connected", "manual_chat", "virtual"] as const;
+export type ConnectionMode = (typeof CONNECTION_MODES)[number];
+
+export const CONNECTION_MODE_LABEL: Record<string, string> = {
+  pickle_native: "피클 내장(실시간)",
+  api_connected: "API 연결(자동 실행)",
+  manual_chat: "일반 AI 채팅(수동)",
+  virtual: "가상 역할(연결 없음)",
+};
+
+/** 판정 → 다음 단계. PASS 는 대표 승인(6), REVISE/FAIL 은 수정·재검수(5). */
+export function stageAfterReview(verdict: string): number {
+  return verdict === "PASS" ? 6 : 5;
+}
+
 export const MESSAGE_KINDS = ["chat", "notice", "mention", "handover", "system"] as const;
 export type MessageKind = (typeof MESSAGE_KINDS)[number];
 

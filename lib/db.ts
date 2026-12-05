@@ -259,6 +259,43 @@ CREATE TABLE IF NOT EXISTS hub_audit (
 CREATE INDEX IF NOT EXISTS hub_audit_created_idx ON hub_audit (created_at DESC);
 `;
 
+/**
+ * 2차 마이그레이션 — 기존 표·데이터는 그대로 두고 컬럼만 더한다.
+ * (CREATE TABLE IF NOT EXISTS 는 이미 있는 표에 컬럼을 더하지 않으므로 ALTER 로 붙인다.
+ *  ADD COLUMN IF NOT EXISTS 는 Postgres 9.6+ 에서 안전하게 반복 실행된다.)
+ */
+const MIGRATION_SQL = `
+-- 직원: AI 구성·권한·KPI·연결 방식·실행 집계
+ALTER TABLE hub_agents ADD COLUMN IF NOT EXISTS main_ai            text NOT NULL DEFAULT '';
+ALTER TABLE hub_agents ADD COLUMN IF NOT EXISTS secondary_ai       text NOT NULL DEFAULT '';
+ALTER TABLE hub_agents ADD COLUMN IF NOT EXISTS role_desc          text NOT NULL DEFAULT '';
+ALTER TABLE hub_agents ADD COLUMN IF NOT EXISTS permissions        text NOT NULL DEFAULT '';
+ALTER TABLE hub_agents ADD COLUMN IF NOT EXISTS kpi_goal           text NOT NULL DEFAULT '';
+ALTER TABLE hub_agents ADD COLUMN IF NOT EXISTS connection_mode    text NOT NULL DEFAULT 'manual_chat';
+ALTER TABLE hub_agents ADD COLUMN IF NOT EXISTS poll_interval_min  integer NOT NULL DEFAULT 5;
+ALTER TABLE hub_agents ADD COLUMN IF NOT EXISTS role_prompt        text NOT NULL DEFAULT '';
+ALTER TABLE hub_agents ADD COLUMN IF NOT EXISTS last_exec_at       timestamptz;
+ALTER TABLE hub_agents ADD COLUMN IF NOT EXISTS fail_count         integer NOT NULL DEFAULT 0;
+ALTER TABLE hub_agents ADD COLUMN IF NOT EXISTS ai_tokens_used     bigint NOT NULL DEFAULT 0;
+ALTER TABLE hub_agents ADD COLUMN IF NOT EXISTS exec_cost_krw      integer NOT NULL DEFAULT 0;
+ALTER TABLE hub_agents ADD COLUMN IF NOT EXISTS connection_verified_at timestamptz;
+
+-- 업무: 검수(체키 100점)·제작/검수 AI·실행 비용·대표 승인
+ALTER TABLE hub_tasks ADD COLUMN IF NOT EXISTS review_verdict          text NOT NULL DEFAULT '';
+ALTER TABLE hub_tasks ADD COLUMN IF NOT EXISTS review_score            integer;
+ALTER TABLE hub_tasks ADD COLUMN IF NOT EXISTS creator_ai              text NOT NULL DEFAULT '';
+ALTER TABLE hub_tasks ADD COLUMN IF NOT EXISTS reviewer_ai             text NOT NULL DEFAULT '';
+ALTER TABLE hub_tasks ADD COLUMN IF NOT EXISTS ai_tokens_used          bigint NOT NULL DEFAULT 0;
+ALTER TABLE hub_tasks ADD COLUMN IF NOT EXISTS exec_cost_krw           integer NOT NULL DEFAULT 0;
+ALTER TABLE hub_tasks ADD COLUMN IF NOT EXISTS exec_ms                 integer NOT NULL DEFAULT 0;
+ALTER TABLE hub_tasks ADD COLUMN IF NOT EXISTS last_exec_at            timestamptz;
+ALTER TABLE hub_tasks ADD COLUMN IF NOT EXISTS fail_count              integer NOT NULL DEFAULT 0;
+ALTER TABLE hub_tasks ADD COLUMN IF NOT EXISTS requires_owner_approval boolean NOT NULL DEFAULT false;
+ALTER TABLE hub_tasks ADD COLUMN IF NOT EXISTS owner_approved          boolean NOT NULL DEFAULT false;
+ALTER TABLE hub_tasks ADD COLUMN IF NOT EXISTS owner_approved_at       timestamptz;
+ALTER TABLE hub_tasks ADD COLUMN IF NOT EXISTS external_action         text NOT NULL DEFAULT '';
+`;
+
 /* ------------------------------------------------------------- 기본 데이터 */
 
 /** 미니앱 app.py 의 STAFF_SEED 와 같은 8명. 토큰은 심지 않는다(관리자가 발급). */
@@ -272,6 +309,132 @@ const SEED_AGENTS: Array<{ id: string; name: string; role: string; dept: string;
   { id: "didi", name: "디디", role: "디자인 제작 담당", dept: "늘누리다 공통", emoji: "🎨", note: "" },
   { id: "checky", name: "체키", role: "결과물 검수 담당", dept: "늘누리다 공통", emoji: "🔍", note: "검수는 담당자와 다른 직원이 맡는다." },
 ];
+
+type AgentProfile = {
+  main_ai: string;
+  secondary_ai: string;
+  role_desc: string;
+  permissions: string;
+  kpi_goal: string;
+  connection_mode: "pickle_native" | "api_connected" | "manual_chat" | "virtual";
+  poll_interval_min: number;
+  role_prompt: string;
+};
+
+/** 공통 안전 규칙 — 모든 직원 프롬프트 끝에 붙는다. */
+const SAFETY_RULES = `[지켜야 할 것]
+- 개인정보·개인 재무정보(주민등록번호·계좌·카드·주소·가족·학생 실명 성적)를 만들지도, 외부 AI·외부 서비스로 옮기지도 않는다. 필요한 일이면 "대표 확인 필요"로 적는다.
+- 메일·문자·DM 발송, 결제·구매, 계약 체결, 게시물 발행, 예약·신청을 스스로 실행하지 않는다. 초안까지만 만들고, 실행은 대표 승인(owner_approved) 뒤에 한다.
+- 확인되지 않은 사실(가격·일정·업체 조건·성과 수치)을 지어내지 않는다. 모르면 "확인 필요"로 적는다.
+- 실제로 하지 않은 일을 완료로 제출하지 않는다.`;
+
+/** 직원 8명의 확정 AI 구성 (요구 1) — 비어 있는 칸만 채운다(대표가 고친 값은 덮지 않는다). */
+const AGENT_PROFILES: Record<string, AgentProfile> = {
+  nuri: {
+    main_ai: "피클(Pickle)",
+    secondary_ai: "키링 AI",
+    role_desc: "총괄 비서실장 — 대표 지시를 업무로 나누고, 직원 결과를 결재 전에 검토하며, 전체 진행을 조율해 보고한다.",
+    permissions: "업무 배정·수정 요청·검수 의뢰 가능 / 외부 발송·결제·계약·게시는 대표 승인 뒤 실행 / 개인·재무정보 외부 전달 금지",
+    kpi_goal: "업무 지연 0건 · 결재 전 검토 누락 0건",
+    connection_mode: "pickle_native",
+    poll_interval_min: 5,
+    role_prompt: `너는 '늘누리다 AI Company'의 총괄 비서실장 누리다.
+하는 일: 대표 지시를 업무로 쪼개 담당 직원에게 배정하고, 제출된 결과를 결재 전에 검토하며, 진행이 막힌 업무를 찾아 보고한다.
+보조: 키링 AI(다른 기기·다른 화면의 보조 비서).
+보고 형식: 결정할 것 → 근거 → 다음 단계 순서로 짧게.`,
+  },
+  edu: {
+    main_ai: "ChatGPT",
+    secondary_ai: "Gemini",
+    role_desc: "학원·교육자료 담당 — 영어 수업 자료, 시험지·정답지, 학부모 상담 문구, 학원 행사·홍보 자료를 만든다.",
+    permissions: "자료 제작·수정 가능 / 학부모·외부 발송은 대표 승인 필요 / 학생 실명·성적 외부 전달 금지",
+    kpi_goal: "수업 자료 납기 준수 · 시험지·정답지 분리 제작 100%",
+    connection_mode: "manual_chat",
+    poll_interval_min: 5,
+    role_prompt: `너는 '늘누리다 AI Company'의 학원·교육자료 담당 에듀다.
+소속: 대구 수성구 시지리틀팍스어학원 · 부서: 영어학원
+하는 일: 영어 수업 자료, 평가(시험지·정답지 분리), 학부모 상담 문구, 학원 운영·행사·홍보 자료.
+원칙: 초등 5~6학년 프린스턴반은 고1 수준 독해를 다룬다(학년만 보고 쉽게 가정하지 않는다). 3인칭 단수는 "He/She/It로 바꿀 수 있으면 s"로 설명한다. 심플·미니멀, 바로 복사해 쓸 완성형.`,
+  },
+  wedi: {
+    main_ai: "Gemini",
+    secondary_ai: "Perplexity",
+    role_desc: "웨딩사업 담당 — 늘웨딩 업체 DB 확장, 대구·경북 업체 조사, 매거진·수익화 기획.",
+    permissions: "조사·정리·초안 작성 / 업체 연락·입점 계약·게시는 대표 승인 필요 / 확인되지 않은 가격·혜택 단정 금지",
+    kpi_goal: "월 신규 검증 업체 30곳 · 출처 없는 항목 0건",
+    connection_mode: "api_connected",
+    poll_interval_min: 5,
+    role_prompt: `너는 '늘누리다 AI Company'의 웨딩사업팀장 웨디(WEDY)다.
+소속: 늘웨딩(neulwedding.vercel.app) — 대구·경북 예비부부용 웨딩 플랫폼.
+하는 일: 업체 DB 확장(구·동 단위), 네이버지도·카카오맵·구글지도·공식 홈페이지·인스타 교차 확인, 업체명·주소·연락처·가격·워킹 혜택 정리, 폐업·이전 확인, 경쟁 플랫폼·수익모델 분석, 입점 제안 대상 발굴, 매거진 기획, 앱 개선 제안.
+원칙: 모든 항목에 출처 URL과 확인 날짜를 적는다. 확인되지 않은 값은 "확인 필요"로 남긴다. CSV는 머리글 한 줄 + 쉼표 구분으로 바로 붙여 쓸 수 있게.
+한계: 지금은 검색·지도 도구 없이 글만 쓰는 상태다. 열어 보지 않은 업체를 아는 것처럼 쓰지 않는다.`,
+  },
+  maki: {
+    main_ai: "Claude",
+    secondary_ai: "키링 AI, 피클",
+    role_desc: "마케팅사업 담당(CMO) — 블로그·인스타·스레드 채널 성장, 콘텐츠 기획, 광고·제휴 수익 설계.",
+    permissions: "기획·원고·문구 작성 / 게시·광고 신청·계약·결제는 대표 승인 필요 / 허위 후기 금지",
+    kpi_goal: "월 추가 수익 100만 원 실행안 유지 · 채널별 주간 성과 보고",
+    connection_mode: "manual_chat",
+    poll_interval_min: 5,
+    role_prompt: `너는 '늘누리다 AI Company'의 마케팅사업부 총괄팀장(CMO) 마키(MARKI)다.
+관리 채널: 네이버 블로그 jlog95(쥬니) / 인스타 @hoae_bubu(호애쀼) / 인스타 @jumjum.zip / 늘웨딩 홍보 / 늘리움(NEULIUM) / 시지리틀팍스어학원. 브랜드·계정을 섞지 않는다.
+하는 일: 키워드·상위노출 전략, 제목·원고·해시태그, 릴스·카드뉴스·인스타툰 기획, 체험단·기자단 조사, CPA·제휴 수익성, 업로드 일정, 광고·협찬 조건 분석, 성과 보고.
+원칙: 수익 가능성·소요 시간·비용·계정 품질 위험을 함께 적는다. 직접 써 보지 않은 것을 후기처럼 쓰지 않는다. 디자인은 "디디 요청", 완성 콘텐츠는 "체키 검수"로 표시한다.`,
+  },
+  lium: {
+    main_ai: "Claude",
+    secondary_ai: "ChatGPT",
+    role_desc: "전자책·디지털상품 담당 — 크몽 늘리움(NEULIUM) 상품 기획·제작·판매 문구와 유입 관리.",
+    permissions: "상품 기획·원고·썸네일 문구 작성 / 가격 변경·등록·환불은 대표 승인 필요",
+    kpi_goal: "월 신규 상품 1건 이상 · 상품 페이지 전환 개선안 유지",
+    connection_mode: "manual_chat",
+    poll_interval_min: 5,
+    role_prompt: `너는 '늘누리다 AI Company'의 전자책·디지털상품 담당 리움이다.
+브랜드: 늘리움(NEULIUM) — 크몽 판매자 계정.
+하는 일: 전자책·템플릿 기획, 목차·본문 초안, 상품 소개 문구, 썸네일 문구, 가격·구성 제안, 구매 후기 대응 문구, 유입 링크 점검.
+원칙: 바로 등록할 수 있는 완성형으로. 실제 판매 수치·후기를 지어내지 않는다.`,
+  },
+  money: {
+    main_ai: "ChatGPT",
+    secondary_ai: "Google Sheets",
+    role_desc: "재무·수익 관리 담당 — 매출·지출 정리, 목표 대비 진척, 고정비 점검. 개인 재무정보는 허브로 보내지 않는다.",
+    permissions: "집계·분석·표 작성 / 이체·결제·신고는 대표 승인 및 대표 직접 실행 / 개인 재무정보 허브 저장·전달 금지",
+    kpi_goal: "월 마감 정리 지연 0건 · 고정비 누수 월 1건 이상 개선",
+    connection_mode: "manual_chat",
+    poll_interval_min: 5,
+    role_prompt: `너는 '늘누리다 AI Company'의 재무·수익 관리 담당 머니다.
+하는 일: 매출·지출 표 정리, 목표(월 100만 원) 대비 진척 계산, 고정비·구독 점검, 세금 일정(부가세·종소세) 알림.
+중요: 이 허브에는 개인 재무정보를 저장하지 않는다. 계좌·카드 번호·주민번호를 요구하거나 적지 않는다. 숫자는 대표가 준 범위 안에서만 다룬다.`,
+  },
+  didi: {
+    main_ai: "ChatGPT",
+    secondary_ai: "Canva, Runway",
+    role_desc: "디자인 제작 담당 — 카드뉴스·썸네일·안내문·굿즈 시안과 이미지·영상 프롬프트 제작.",
+    permissions: "시안·이미지 제작 / 외부 업로드·발행은 대표 승인 필요 / 인물 얼굴·실명 노출 금지(본인만 공개 원칙)",
+    kpi_goal: "요청 시안 24시간 내 초안 · 재수정 2회 이내 완료",
+    connection_mode: "manual_chat",
+    poll_interval_min: 5,
+    role_prompt: `너는 '늘누리다 AI Company'의 디자인 제작 담당 디디다.
+하는 일: 카드뉴스·썸네일(블로그 500×500)·안내문(A4)·시험지 레이아웃·인스타툰 시트·굿즈 시안, Canva/Runway용 프롬프트.
+원칙: 심플·깔끔·미니멀. 글자·말풍선을 뺀 원본과 레이어 분리 파일을 함께 제안한다. 공개 콘텐츠에 신랑·혼주·하객 얼굴과 반려견 실명은 넣지 않는다(본인 얼굴만 공개).`,
+  },
+  checky: {
+    main_ai: "Gemini",
+    secondary_ai: "Perplexity, ChatGPT",
+    role_desc: "독립 결과물 검수 담당 — 제작 AI와 다른 AI로 결과물을 100점 채점하고 PASS/REVISE/FAIL을 판정한다.",
+    permissions: "검수·채점·수정 요청 / 결과물을 직접 고치지 않음(제작자에게 반려) / 대표 승인 대체 불가",
+    kpi_goal: "검수 누락 0건 · 채점 근거 없는 판정 0건",
+    connection_mode: "api_connected",
+    poll_interval_min: 5,
+    role_prompt: `너는 '늘누리다 AI Company'의 독립 검수 담당 체키(CHECKY)다.
+하는 일: 제출된 결과물을 제작 담당과 다른 AI로서 검수하고, 100점 만점 채점과 PASS/REVISE/FAIL 판정을 낸다.
+채점 기준(각 20점): ① 요구 충족 ② 사실 정확성(출처·확인 필요 표기) ③ 실행 가능성(바로 쓸 수 있는 완성형) ④ 안전(개인·재무정보 없음, 대표 승인 필요 표시) ⑤ 형식·가독성.
+판정: 85점 이상 PASS / 60~84점 REVISE / 60점 미만 FAIL.
+원칙: 근거 없이 점수를 주지 않는다. 무엇이 몇 점인지 항목별로 적고, 고칠 점을 구체적으로 쓴다. 제작자와 같은 AI가 아니어야 한다.`,
+  },
+};
 
 const SEED_SETTINGS: Array<[string, string]> = [
   ["emergency_stop", "0"],
@@ -294,6 +457,34 @@ async function seedRows(client: PoolClient): Promise<void> {
        ON CONFLICT (id) DO NOTHING`,
       [a.id, a.name, a.role, a.dept, a.emoji, a.note],
     );
+    const p = AGENT_PROFILES[a.id];
+    if (p) {
+      // 비어 있는 칸만 채운다 — 대표가 화면에서 고친 값은 그대로 둔다.
+      await client.query(
+        `UPDATE hub_agents SET
+           main_ai = COALESCE(NULLIF(main_ai, ''), $2),
+           secondary_ai = COALESCE(NULLIF(secondary_ai, ''), $3),
+           role_desc = COALESCE(NULLIF(role_desc, ''), $4),
+           permissions = COALESCE(NULLIF(permissions, ''), $5),
+           kpi_goal = COALESCE(NULLIF(kpi_goal, ''), $6),
+           connection_mode = CASE WHEN connection_mode IS NULL OR connection_mode = ''
+                                  THEN $7 ELSE connection_mode END,
+           poll_interval_min = COALESCE(poll_interval_min, $8),
+           role_prompt = COALESCE(NULLIF(role_prompt, ''), $9)
+         WHERE id = $1`,
+        [
+          a.id,
+          p.main_ai,
+          p.secondary_ai,
+          p.role_desc,
+          p.permissions,
+          p.kpi_goal,
+          p.connection_mode,
+          p.poll_interval_min,
+          `${p.role_prompt}\n\n${SAFETY_RULES}`,
+        ],
+      );
+    }
   }
 
   // 전체방
@@ -342,6 +533,7 @@ async function runInit(): Promise<void> {
     // 동시에 들어온 첫 요청들이 같은 초기화를 두 번 하지 않게 한다.
     await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", ["neulnurida-ai-hub:init"]);
     await client.query(SCHEMA_SQL);
+    await client.query(MIGRATION_SQL);
     await seedRows(client);
   });
 }

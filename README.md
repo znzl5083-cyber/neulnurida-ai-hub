@@ -158,10 +158,96 @@ HUB_ADMIN_KEY=<ADMIN_API_KEY 값>
 
 | 구분 | 경로 |
 | --- | --- |
-| 상태 | `GET /api/health` |
-| 초대 | `GET /invite/[token]` (역할·미완료 업무·최근 채팅·사용법·개인/재무 정보 불가 고지) |
-| 직원 | `GET /api/agent/me` · `GET /api/agent/tasks` · `POST /api/agent/tasks/[code]/accept` · `POST /api/agent/tasks/[code]/submit` · `GET|POST /api/agent/messages` |
-| 관리자 | `GET|POST /api/admin/agents` · `POST /api/admin/agents/[id]/token` · `POST /api/admin/agents/[id]/pause` · `GET|POST /api/admin/rooms` · `GET|POST /api/admin/messages` · `GET|POST /api/admin/tasks` · `GET /api/admin/sync` · `GET|POST /api/admin/emergency-stop` |
+| 상태 | `GET /api/health` (검수 대기·결재 대기·이벤트 트리거 상태 포함) |
+| 초대 | `GET /invite/[token]` (역할·메인/보조 AI·역할 프롬프트·미완료 업무·최근 채팅·사용법·개인/재무 정보 불가 고지) |
+| 직원 | `GET /api/agent/me` · `GET /api/agent/tasks` · `POST /api/agent/tasks/[code]/accept` · `POST /api/agent/tasks/[code]/submit` · `POST /api/agent/tasks/[code]/run` · `POST /api/agent/tasks/[code]/review` · `POST /api/agent/tasks/[code]/external` · `GET|POST /api/agent/messages` |
+| 관리자 | `GET|POST /api/admin/agents` · `PATCH|DELETE /api/admin/agents/[id]` · `POST /api/admin/agents/[id]/token` · `POST /api/admin/agents/[id]/pause` · `GET|POST /api/admin/rooms` · `GET|POST /api/admin/messages` · `GET|POST /api/admin/tasks` · `GET|POST|DELETE /api/admin/tasks/[code]` · `GET /api/admin/sync` · `GET|POST /api/admin/emergency-stop` |
+
+---
+
+## 2차 업그레이드 — 8인 조직·검수·비용·승인 (2026-12-05)
+
+기존 표·데이터는 그대로 두고 컬럼과 API 만 더했다(`ALTER TABLE … ADD COLUMN IF NOT EXISTS`).
+
+### 직원 메타데이터 (`hub_agents`)
+
+| 컬럼 | 뜻 |
+| --- | --- |
+| `main_ai` / `secondary_ai` | 메인·보조 AI |
+| `role_desc` / `permissions` / `kpi_goal` | 역할 설명·권한 범위·KPI |
+| `connection_mode` | `pickle_native` \| `api_connected` \| `manual_chat` \| `virtual` |
+| `poll_interval_min` | 업무 확인 주기(분) |
+| `role_prompt` | 역할 안내 프롬프트(개인·재무정보 금지, 대표 승인 필수 포함) |
+| `last_exec_at` / `fail_count` / `ai_tokens_used` / `exec_cost_krw` | 실행 시각·실패 횟수·누적 토큰·누적 비용(원) |
+| `connection_verified_at` | 실제 실행이 성공한 마지막 시각 |
+
+- 8명 기본값은 첫 초기화 때 **비어 있는 칸만** 채운다. 화면에서 고친 값은 덮지 않는다.
+- 프로필 수정: `PATCH /api/admin/agents/checky` `{"main_ai":"Gemini","connection_mode":"api_connected", …}`
+- **연결 완료 표시는 실제 실행·인증이 성공했을 때만** 한다. 토큰만 발급된 상태는 `미연결(토큰 발급)`, 대화형은 `일반 AI 채팅(수동)`으로 구분한다.
+
+### 검수·승인·실행 기록 (`hub_tasks`)
+
+업무 흐름: **업무 배정(0~3) → 수락(accept) → 제작 → 결과 제출(→4) → 독립 검수(4) → 수정(REVISE/FAIL → 5) → 재검수(재제출 → 4) → 대표 결재(6) → 최종 완료(7)**
+
+| 컬럼 | 뜻 |
+| --- | --- |
+| `review_verdict` / `review_score` / `review_round` | `PASS`\|`REVISE`\|`FAIL` · 0~100점 · 검수 회차 |
+| `creator_ai` / `reviewer_ai` | 제작 AI · 검수 AI (서로 달라야 한다) |
+| `ai_tokens_used` / `exec_cost_krw` / `exec_ms` / `last_exec_at` / `fail_count` | 실행 사용량·비용·시간·시각·실패 횟수 |
+| `requires_owner_approval` / `owner_approved` / `owner_approved_at` | 외부 발송·결제·계약·게시 플래그와 대표 승인 |
+| `external_action` | 어떤 외부 행동인지(선택) |
+
+**제출** `POST /api/agent/tasks/[code]/submit`
+
+```json
+{"result":"…","deliverable_url":"https://…","creator_ai":"웨디(gemini-3.5-flash-lite)",
+ "exec":{"ai_tokens_used":1200,"exec_ms":8000,"exec_cost_krw":0,"ai_model":"gemini-3.5-flash-lite"},
+ "idempotency_key":"submit-0001"}
+```
+
+**검수** `POST /api/agent/tasks/[code]/review` — 검수 담당(reviewer)만, 제작자와 다른 직원만, 4단계에서만
+
+```json
+{"verdict":"REVISE","score":78,
+ "memo":"요구충족 17/20 · 사실정확성 12/20 · 실행가능성 18/20 · 안전 20/20 · 형식 11/20 — 출처 날짜 누락",
+ "exec":{"ai_tokens_used":900,"exec_ms":6000}}
+```
+
+- PASS → 6(대표 승인), REVISE/FAIL → 5(수정 및 재검수)로 되돌리고 다음 담당을 제작자로 바꾼다.
+- 점수·근거 없이는 판정이 저장되지 않는다. 점수와 판정이 어긋나면 응답에 `warning` 이 붙는다.
+
+**대표 결재** `POST /api/admin/tasks/[code]` `{"decision":"approved"|"revision"|"rejected"|"hold","memo":"…"}`
+→ 승인 시 `owner_approved=true`. **최종 완료(7)는 승인 뒤에만** 가능하다.
+
+**실행 기록·실패** `POST /api/agent/tasks/[code]/run` `{"status":"fail","note":"Gemini 429","exec":{…}}` — 단계는 바뀌지 않고 `fail_count` 만 쌓인다.
+
+**외부 행동 차단** `POST /api/agent/tasks/[code]/external` `{"action":"send_mail"}` — 플래그가 걸린 업무는 대표 승인 전 **403 `owner_approval_required`**. 실제 발송·결제는 이 서버가 하지 않는다.
+
+### 자동 실행 (워커)
+
+- `scripts/agent-worker.mjs` 는 8명 페르소나를 모두 갖는다. `AGENT_ID` 로 고른다.
+- `AGENT_ID=checky` 이면 **검수 모드**: 4단계 업무를 100점 채점해 `/review` 로 보낸다(JSON 강제).
+- Gemini 응답의 `usageMetadata`(prompt/candidates/total)와 실행 시간을 `submit`·`review`·`run` 에 함께 보낸다.
+- `.github/workflows/` : `edu-worker.yml`, `wedy-worker.yml`, `maki-worker.yml`, `checky-worker.yml` (5분 cron + `workflow_dispatch`).
+
+### 이벤트 기반 트리거 (기본 꺼짐)
+
+`POST /api/admin/tasks` 는 업무를 만든 직후 `lib/dispatch.ts` 로 GitHub `workflow_dispatch` 를 부를 수 있다.
+아래 환경변수가 없으면 **아무 것도 하지 않고** 응답에 `dispatch.enabled=false` 만 적는다(5분 cron 은 그대로 동작).
+
+| 환경변수 | 필수 | 설명 |
+| --- | --- | --- |
+| `GITHUB_DISPATCH_TOKEN` | O | fine-grained PAT, 대상 저장소 **Actions: Read and write** 만. 무료. |
+| `GITHUB_REPO` | – | 기본 `znzl5083-cyber/neulnurida-ai-hub` |
+| `GITHUB_DISPATCH_REF` | – | 기본 `main` |
+| `GITHUB_DISPATCH_MAP` | – | `{"checky":"checky-worker.yml"}` 처럼 직접 지정 |
+
+- 워커가 없는 직원(manual_chat)은 트리거하지 않고 이유를 돌려준다.
+- 트리거는 즉시 한 번 더 도는 것일 뿐, 5분 cron 을 대체하지 않는다.
+
+### 비용
+
+모든 워커는 **Gemini 무료 한도** 안에서만 돈다. `COST_PER_1K_TOKENS_KRW`(기본 0)를 넣으면 토큰당 원화 추정치를 `exec_cost_krw` 에 더한다. 유료 API(OpenAI·Anthropic)는 결제하지 않았으므로 그 직원들은 `manual_chat`(대표가 직접 대화)으로 표시한다.
 
 ## 로컬에서 돌려보기
 

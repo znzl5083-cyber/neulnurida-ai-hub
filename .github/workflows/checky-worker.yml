@@ -1,0 +1,42 @@
+name: CHECKY worker (Gemini)
+# 체키 — 독립 검수 담당. '독립 검수(4)' 단계 업무를 100점 채점하고 PASS/REVISE/FAIL 을 남긴다.
+# 5분마다 한 번 + 업무가 만들어질 때 허브가 workflow_dispatch 로 즉시 깨울 수 있다(선택).
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      task_code:
+        description: "특정 업무만 처리할 때 (예: TASK-2026-0012). 비우면 열린 업무 전체"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checky-worker
+  cancel-in-progress: false
+
+jobs:
+  work:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Run checky review worker
+        env:
+          HUB_URL: "https://neulnurida-ai-hub.vercel.app"
+          HUB_AGENT_TOKEN: ${{ secrets.CHECKY_HUB_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: "gemini-3.5-flash-lite"
+          AGENT_ID: "checky"
+          AGENT_NAME: "체키"
+          MAX_TASKS: "3"
+          TASK_CODE: ${{ github.event.inputs.task_code }}
+        run: node scripts/agent-worker.mjs
